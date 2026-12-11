@@ -26,7 +26,13 @@ export interface TeamInfo {
 	navn: string;
 	slug: string;
 	beskrivelse: string;
-	medlemmer: string[];
+	medlemmer: TeamMemberInfo[];
+}
+
+export interface TeamMemberInfo {
+	login: string;
+	navn: string | null;
+	beskrivelse: string | null;
 }
 
 export type KommandoKjører = (
@@ -70,6 +76,14 @@ const standardKjør: KommandoKjører = async (cmd, args, opts) => {
 	return stdout;
 };
 
+function githubHeaders(deps: KodearkivDeps): HeadersInit {
+	return {
+		...(deps.token ? { Authorization: `Bearer ${deps.token}` } : {}),
+		Accept: "application/vnd.github+json",
+		"X-GitHub-Api-Version": "2022-11-28",
+	};
+}
+
 async function listGithubPages(
 	deps: KodearkivDeps,
 	endepunkt: string,
@@ -79,13 +93,7 @@ async function listGithubPages(
 	let side = 1;
 	for (;;) {
 		const url = `${deps.githubApiUrl}${endepunkt}?per_page=100&page=${side}`;
-		const res = await fetch(url, {
-			headers: {
-				...(deps.token ? { Authorization: `Bearer ${deps.token}` } : {}),
-				Accept: "application/vnd.github+json",
-				"X-GitHub-Api-Version": "2022-11-28",
-			},
-		});
+		const res = await fetch(url, { headers: githubHeaders(deps) });
 		if (!res.ok) {
 			throw new Error(`GitHub-API ${res.status} ved listing av ${ressurs} (side ${side}): ${await res.text()}`);
 		}
@@ -99,6 +107,27 @@ async function listGithubPages(
 		side += 1;
 	}
 	return alle;
+}
+
+async function hentMedlemsprofil(deps: KodearkivDeps, login: string): Promise<TeamMemberInfo> {
+	const res = await fetch(`${deps.githubApiUrl}/users/${encodeURIComponent(login)}`, {
+		headers: githubHeaders(deps),
+	});
+	if (!res.ok) {
+		throw new Error(`GitHub-API ${res.status} ved henting av profil for ${login}: ${await res.text()}`);
+	}
+	const profil: unknown = await res.json();
+	if (typeof profil !== "object" || profil === null || Array.isArray(profil)) {
+		throw new Error(`Ugyldig GitHub-profil for ${login}.`);
+	}
+	const felter = profil as Record<string, unknown>;
+	const tekst = (verdi: unknown): string | null =>
+		typeof verdi === "string" && verdi.trim().length > 0 ? verdi.trim() : null;
+	return {
+		login,
+		navn: tekst(felter["name"]),
+		beskrivelse: tekst(felter["bio"]),
+	};
 }
 
 /**
@@ -124,6 +153,7 @@ export async function listOrgTeams(deps: KodearkivDeps): Promise<TeamInfo[]> {
 	const org = encodeURIComponent(deps.org);
 	const teamRows = await listGithubPages(deps, `/orgs/${org}/teams`, "team");
 	const teams: TeamInfo[] = [];
+	const profiler = new Map<string, TeamMemberInfo>();
 
 	for (const team of teamRows) {
 		const slug = typeof team["slug"] === "string" ? team["slug"] : "";
@@ -135,13 +165,19 @@ export async function listOrgTeams(deps: KodearkivDeps): Promise<TeamInfo[]> {
 			`/orgs/${org}/teams/${encodeURIComponent(slug)}/members`,
 			`medlemmer for team ${slug}`,
 		);
-		const medlemmer = memberRows.map((member) => {
+		const medlemmer: TeamMemberInfo[] = [];
+		for (const member of memberRows) {
 			const login = member["login"];
 			if (typeof login !== "string" || login.length === 0) {
 				throw new Error(`Ugyldig GitHub-medlem i team ${slug}: mangler login.`);
 			}
-			return login;
-		});
+			let profil = profiler.get(login);
+			if (!profil) {
+				profil = await hentMedlemsprofil(deps, login);
+				profiler.set(login, profil);
+			}
+			medlemmer.push(profil);
+		}
 		teams.push({
 			navn: String(team["name"] ?? slug),
 			slug,
@@ -217,7 +253,7 @@ function inlineCode(value: string): string {
 	return `\`${value.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\s+/g, " ").trim()}\``;
 }
 
-/** Generer TEAMER.md med teamenes beskrivelser og GitHub-logins. */
+/** Generer TEAMER.md med team, medlemsnavn, GitHub-logins og bio. */
 export function buildTEAMERmd(teams: TeamInfo[]): string {
 	const sorterte = [...teams].sort((a, b) => a.navn.localeCompare(b.navn));
 	const linjer = [
@@ -227,7 +263,7 @@ export function buildTEAMERmd(teams: TeamInfo[]): string {
 		"",
 	];
 	for (const team of sorterte) {
-		const medlemmer = [...team.medlemmer].sort((a, b) => a.localeCompare(b));
+		const medlemmer = [...team.medlemmer].sort((a, b) => a.login.localeCompare(b.login));
 		linjer.push(`## ${inlineCode(team.navn)} (${inlineCode(team.slug)})`, "");
 		if (team.beskrivelse.trim()) {
 			linjer.push(`Beskrivelse: ${inlineCode(team.beskrivelse)}`, "");
@@ -236,7 +272,13 @@ export function buildTEAMERmd(teams: TeamInfo[]): string {
 		if (medlemmer.length === 0) {
 			linjer.push("- Ingen synlige medlemmer.");
 		} else {
-			linjer.push(...medlemmer.map((login) => `- ${inlineCode(`@${login}`)}`));
+			linjer.push(...medlemmer.map((medlem) => {
+				const detaljer = [
+					medlem.navn ? `Fullt navn: ${inlineCode(medlem.navn)}` : "",
+					medlem.beskrivelse ? `Bio: ${inlineCode(medlem.beskrivelse)}` : "",
+				].filter(Boolean).join(" · ");
+				return `- ${inlineCode(`@${medlem.login}`)}${detaljer ? ` — ${detaljer}` : ""}`;
+			}));
 		}
 		linjer.push("");
 	}

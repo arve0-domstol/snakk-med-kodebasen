@@ -46,15 +46,20 @@ test("listOrgTeams henter alle teams og paginerte medlemmer", async () => {
 		const url = new URL(String(input));
 		kall.push(url);
 		const side = Number(url.searchParams.get("page"));
-		let data: unknown[];
+		let data: unknown;
 		if (url.pathname.endsWith("/teams")) {
 			data = side === 1
 				? Array.from({ length: 100 }, (_, i) => ({ name: `Team ${i}`, slug: `team-${i}` }))
 				: [{ name: "Team 100", slug: "team-100" }];
+		} else if (url.pathname.endsWith("/teams/team-0/members")) {
+			data = [{ login: "medlem-0" }];
 		} else if (url.pathname.endsWith("/teams/team-100/members")) {
 			data = side === 1
 				? Array.from({ length: 100 }, (_, i) => ({ login: `medlem-${i}` }))
 				: [{ login: "ekstra" }];
+		} else if (url.pathname.startsWith("/users/")) {
+			const login = url.pathname.slice("/users/".length);
+			data = { name: `Fullt ${login}`, bio: `Bio ${login}` };
 		} else {
 			data = [];
 		}
@@ -67,8 +72,13 @@ test("listOrgTeams henter alle teams og paginerte medlemmer", async () => {
 		});
 		assert.equal(teams.length, 101);
 		assert.deepEqual(teams[100]?.medlemmer.length, 101);
+		assert.deepEqual(teams[100]?.medlemmer[0], {
+			login: "medlem-0", navn: "Fullt medlem-0", beskrivelse: "Bio medlem-0",
+		});
 		assert.ok(kall.some((url) => url.pathname.endsWith("/teams") && url.searchParams.get("page") === "2"));
 		assert.ok(kall.some((url) => url.pathname.endsWith("/teams/team-100/members") && url.searchParams.get("page") === "2"));
+		assert.ok(kall.some((url) => url.pathname === "/users/medlem-0"));
+		assert.equal(kall.filter((url) => url.pathname === "/users/medlem-0").length, 1);
 	} finally {
 		globalThis.fetch = gammelFetch;
 	}
@@ -154,12 +164,20 @@ test("buildREPOERmd inneholder alle repoer og rømmer pipe-tegn", () => {
 
 test("buildTEAMERmd sorterer team og medlemmer og inkluderer beskrivelse", () => {
 	const md = buildTEAMERmd([
-		{ navn: "Plattform", slug: "plattform", beskrivelse: "Eier `grunnmur`", medlemmer: ["zoe", "ada"] },
+		{
+			navn: "Plattform", slug: "plattform", beskrivelse: "Eier `grunnmur`",
+			medlemmer: [
+				{ login: "zoe", navn: "Zoe Seljebu", beskrivelse: "Jobber med plattform" },
+				{ login: "ada", navn: null, beskrivelse: null },
+			],
+		},
 		{ navn: "Analyse", slug: "analyse", beskrivelse: "", medlemmer: [] },
 	]);
 	assert.ok(md.indexOf("Analyse") < md.indexOf("Plattform"));
 	assert.ok(md.indexOf("@ada") < md.indexOf("@zoe"));
 	assert.ok(md.includes("Eier \\`grunnmur\\`"));
+	assert.ok(md.includes("Fullt navn: `Zoe Seljebu`"));
+	assert.ok(md.includes("Bio: `Jobber med plattform`"));
 	assert.match(md, /Ingen synlige medlemmer/);
 });
 

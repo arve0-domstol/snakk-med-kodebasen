@@ -20,7 +20,8 @@ Slack ⇄ (Socket Mode, WebSocket ut)  tjener  ⇄  llama.cpp (qwen4-35b)
 - **Kodearkiv** (`src/kodearkiv.ts`): lister aktive (ikke-arkiverte) repo i
   org-en, clone/puller til `/kodebase`, kjører `codegraph init`/`sync` i
   `/kodebase` (Ett felles indeks), skriver `REPOER.md`-katalog og
-  `TEAMER.md` med team-beskrivelser og medlems-GitHub-logins.
+  `TEAMER.md` med team-beskrivelser, medlemmenes fulle navn, GitHub-logins og
+  eventuelle bioer.
 - **Agent** (`src/agent.ts`): pi via SDK, `read/grep/find/ls/bash`-verktøy
   (bevisst uten write/edit), codegraph-skill i `skills/`.
 - **Sikkerhet**: read-only GitHub-token (verifiseres ved oppstart via
