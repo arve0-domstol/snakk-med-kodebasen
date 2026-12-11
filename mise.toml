@@ -1,0 +1,15 @@
+# Verktøy for sbx-sandkassen (og lokal utvikling).
+# Installasjon: `mise install` i prosjektroten — brukt av scripts/run.sh.
+#
+# - node:       kjøretid for appen (package.json krever >=22.6) og for npm/pakker
+# - codegraph:  CLI-en agenten bruker til kodenavigering (skills/codegraph/SKILL.md)
+#
+# pi-coding-agent SDK er en avhengighet i package.json (appens egen import),
+# så den skal ikke doubledosereres her.
+[tools]
+node = "22"
+"npm:@colbymchenry/codegraph" = "1"
+
+[env]
+# Gjønne shims til alle verktøy (node, codegraph) alltid på PATH.
+_.path = ["{{config_root}}/node_modules/.bin", "~/.local/share/mise/shims"]

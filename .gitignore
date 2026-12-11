@@ -1,0 +1,7 @@
+node_modules/
+dist/
+server.log
+.env
+*.log
+# Generert fra skills/ ved image-bygg (Dockerfile); holdes unna git.
+pi-config/skills/

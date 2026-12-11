@@ -22,14 +22,14 @@ Slack API (Events: app_mention / message.im)
 │                                                                    │
 │  Snakk-med-kodebasen-server (dette repoet, Node/TS)                │
 │   ├── Slack-listener: Socket Mode, @-mention → status + trådsvar   │
-│   ├── Kodearkiv: clone/pull aktive repo i /kodebase                │
-│   │   + codegraph init/sync i /kodebase (ÉTT felles indeks)        │
+│   ├── Kodearkiv: clone/pull aktive repo i /home/agent/kodebase                │
+│   │   + codegraph init/sync i /home/agent/kodebase (ÉTT felles indeks)        │
 │   └── Agent: pi-coding-agent via SDK                               │
 │        Modell: qwen4-35b via OpenAI-kompatibel API                 │
 │        Verktøy: read/grep/find/ls/bash + codegraph-skill           │
 │                                                                    │
-│  /kodebase/ — alle aktive (ikke-arkiverte) repo, klonet            │
-│  /kodebase/.codegraph/ — felles whole-repo-indeks for alle repo    │
+│  /home/agent/kodebase/ — alle aktive (ikke-arkiverte) repo, klonet            │
+│  /home/agent/kodebase/.codegraph/ — felles whole-repo-indeks for alle repo    │
 └────────────────────────────┬───────────────────────────────────────┘
                              │ nettverk ut av sbx (utgående, hvitelisted)
                              ▼
@@ -44,7 +44,7 @@ chat.postMessage med thread_ts → svar i samme tråd som meldingen.
 | Komponente (i samme server) | Ansvar |
 |---|---|
 | **Slack-listener** | Socket Mode, `app_mention`/`message.im`, reaksjoner, publisere svar i tråd |
-| **Kodearkiv-modul** | GitHub-listing, clone/pull, `codegraph init`/`sync` i `/kodebase`, REPOER.md |
+| **Kodearkiv-modul** | GitHub-listing, clone/pull, `codegraph init`/`sync` i `/home/agent/kodebase`, REPOER.md |
 | **Agent-modul** | Undersøke kodebasen via pi + codegraph-skill, generere svar |
 | **Logger** | Alle meldinger (inn/utsendt) til terminal (ren tekst) og `server.log` (ndjson) |
 
@@ -135,11 +135,11 @@ Synket er en del av serverprosessens livssyklus (timeintervall internt i
 serveren) — ikke et eksternt cron-jobb på verten:
 1. List alle repo i organisasjonen via GitHub-API: `GET /orgs/{org}/repos?per_page=100`
 2. Filtrer bort `archived == true`.
-3. For hvert aktive repo i `/kodebase/<repo>`:
+3. For hvert aktive repo i `/home/agent/kodebase/<repo>`:
    - finnes ikke → `git clone`
    - finnes og oppdatert → `git fetch && git reset --hard origin/default-branch`
-4. **Étt felles indeks:** `codegraph init` kjøres i **`/kodebase` (organisasjonsmappen)**
-   første gang, og `codegraph sync` i `/kodebase` hver gang et eller flere repo
+4. **Étt felles indeks:** `codegraph init` kjøres i **`/home/agent/kodebase` (organisasjonsmappen)**
+   første gang, og `codegraph sync` i `/home/agent/kodebase` hver gang et eller flere repo
    har oppdatert seg. Dette gir én samlet indeks over absolutt alle repoer, slik
    at agenten aldri trenger å gjette *hvilken* indeks den skal spørre — alle
    spørringer rettes mot samme indeks.
@@ -156,15 +156,13 @@ manuelt med `/synk` i Slack for demonstrasjonens skyld.
 
 ### 3.3 codegraph som skill (ikke MCP)
 
-codegraph kobles **ikke** til pi som MCP-server. I stedet leveres et **pi-skill**
-(`skills/codegraph/SKILL.md`, følger Agent Skills-spec) som forklarer kommandoene
-for agenten:
+codegraph kobles **ikke** til pi som MCP-server. I stedet bruker agenten codegraph cli direkte:
 - `codegraph explore "<q>"` — relevante symboler + kilde + kallbaner i én shot
 - `codegraph context "<oppgave>"` — symboler, relasjoner og kodeblokker
 - `codegraph node <symbol>` — én symbols kilde + callers/callees
 - `codegraph query "<søk>"` — symbolsøk
 
-Alt peker mot det samme felles indekset i `/kodebase`. Skillet er nok: ingen
+Alt peker mot det samme felles indekset i `/home/agent/kodebase`. Skillet er nok: ingen
 extension, ingen MCP-config, ingenting mer. Systemprompten nevner codegraph og
 henvender til skillet for nærmere kommandobeskrivelser.
 
@@ -181,7 +179,7 @@ import { createAgentSession } from "@earendil-works/pi-coding-agent";
 
 const { session } = await createAgentSession({
   model: "qwen4-35b",          // provider "llama.cpp", allerede konfigurert i pi
-  cwd: "/kodebase",
+  cwd: "/home/agent/kodebase",
   // verktøybegrensning: se kap. 4.3
 });
 const svar = await session.prompt(sporsmaal);
@@ -193,7 +191,7 @@ Modell: `qwen4-35b`, reasoning-modus `medium`, OpenAI-kompatibel
 ### 4.2 Systemprompt (utkast, norsk)
 ```
 Du er «Snakk med kodebasen», en assistent som svarer på spørsmål om
-organisasjonens kodebaser. Hele kodebasen ligger i /kodebase med ett
+organisasjonens kodebaser. Hele kodebasen ligger i /home/agent/kodebase med ett
 felles codegraph-indeks.
 
 Regler:
@@ -203,7 +201,7 @@ Regler:
   når de gir innsikt (f.eks. et endepunkt-signatur eller et konfig-utdrag).
 - Bruk codegraph for å lete: `codegraph explore` for åpne spørsmål,
   `codegraph node`/`context` for detaljer. Les skillet for kommandodeler.
-  Indekset dekker ALLE repoer i /kodebase — du velger ikke indeks.
+  Indekset dekker ALLE repoer i /home/agent/kodebase — du velger ikke indeks.
 - Start broad i REPOER.md-katalogen for å se hvilken kode som finnes,
   og avgrens til et repo når spørsmålet peker på ett
   (f.eks. «Lovisa» → lovisa-repoet). Ellers: søk i ALL kode.
@@ -230,7 +228,7 @@ Da kan modellen ikke be om filendringer via verktøy-API-et. `bash` gjenstår
 (trengs for codegraph CLI-kall), derfor lag 2 og 3.
 
 **Lag 2 — filsystemrettigheter.**
-- `/kodebase` gjøres **read-only for prosessen** etter synk: selve clone/pull-
+- `/home/agent/kodebase` gjøres **read-only for prosessen** etter synk: selve clone/pull-
   steget eies av en egen brukerkonto (`kodebase-eier`), og pi-prosessen kjører
   som en annen brukerkonto med kun leserett (`chmod -R a-w` eller mount
   read-only). Dermed er det i det hele tatt umulig for `bash` i pi å skrive
@@ -308,7 +306,7 @@ destinasjonene — terminal-format er en prettifyet visning av samme objekt.
 
 - **Lesende git-tilgang**: readonly token kun for clone/pull; verifisert av
   `scripts/sjekk-token.sh` ved oppstart (kap. 4.4).
-- **Agenten kan ikke skrive**: write/edit-verktøy fjernet fra pi, `/kodebase`
+- **Agenten kan ikke skrive**: write/edit-verktøy fjernet fra pi, `/home/agent/kodebase`
   og serverkode read-only for kjøreproessen (kap. 4.4).
 - **Hvitelistet nettverk**: kun Slack (wss/https), GitHub (GET) og
   llama.cpp slippes ut; alt annet deny (kap. 3.1). Dokumenteres i README.
@@ -339,7 +337,7 @@ destinasjonene — terminal-format er en prettifyet visning av samme objekt.
 
 **M3 — Kodearkiv-modul (½ dag)**
 6. Implementer synk inne i serveren (GitHub-listing → clone/pull →
-   `codegraph init`/`sync` i `/kodebase` → REPOER.md). Kjør for hele
+   `codegraph init`/`sync` i `/home/agent/kodebase` → REPOER.md). Kjør for hele
    organisasjonen; sjekk `codegraph status`.
 7. `scripts/sjekk-token.sh` (read-only-verifisering av GITHUB_TOKEN).
 8. Sett opp periodisk synk inne i serveren (timevis) + `/synk`-kommando.
@@ -389,9 +387,7 @@ snakk-med-kodebasen/        # alt kjøres inne i sbx
 │   ├── kodearkiv.ts        # GitHub-listing, clone/pull, codegraph init/sync, REPOER.md
 │   ├── agent.ts            # pi SDK-kall mot qwen4-35b, verktøybegrensning, parsing
 │   └── logger.ts           # terminal (ren tekst) + server.log (ndjson)
-├── skills/
-│   └── codegraph/
-│       └── SKILL.md        # codegraph-kommandoer for pi-agenten
+├── skills/                 # spesifikke skills dersom vi trenger de
 ├── scripts/
 │   ├── setup-sbx.sh        # opprett sbx: env-fil, policies, installasjoner
 │   └── sjekk-token.sh      # verifiser at GITHUB_TOKEN kun er read-only
