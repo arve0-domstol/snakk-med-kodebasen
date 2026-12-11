@@ -12,6 +12,7 @@ import { lagKo, type Ko } from "./ko.js";
 import { splitForSlack } from "./split.js";
 import { lagSlackAgent, lagSlackRequestInterceptor } from "./proxy.js";
 import { lagMarkdownSvarPayload } from "./slack-format.js";
+import { lagSporsmaalMedTradshistorikk, parseSporsmaal, type SlackTradsmelding } from "./slack-context.js";
 
 export const EMOJI_VENTER = "hourglass_flowing_sand"; // ⌛
 export const EMOJI_ARBEIDER = "eyes"; // 👀
@@ -121,22 +122,60 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		}
 	}
 
-	/** Fjern <@U...>-nevningen og trim. */
-	function parseSporsmaal(tekst: string): string {
-		return tekst.replace(/<@[A-Z0-9]+>/g, " ").replace(/\s+/g, " ").trim();
+	async function hentTradshistorikk(channel: string, threadTs: string): Promise<SlackTradsmelding[]> {
+		const meldinger: SlackTradsmelding[] = [];
+		let cursor: string | undefined;
+		do {
+			try {
+				const response = await app.client.conversations.replies({
+					channel,
+					ts: threadTs,
+					limit: 1000,
+					...(cursor ? { cursor } : {}),
+				});
+				for (const melding of response.messages ?? []) {
+					meldinger.push({
+						ts: melding.ts,
+						text: melding.text,
+						user: melding.user,
+						bot_id: melding.bot_id,
+					});
+				}
+				cursor = response.response_metadata?.next_cursor || undefined;
+			} catch (e) {
+				deps.logger.log("error", {
+					handling: "thread_history",
+					channel,
+					thread_ts: threadTs,
+					feil: e instanceof Error ? e.message : String(e),
+				});
+				throw e;
+			}
+		} while (cursor);
+		return meldinger;
 	}
 
-	async function håndterSpørring(event: { channel: string; ts: string; user?: string; text: string }): Promise<void> {
+	async function håndterSpørring(event: {
+		channel: string;
+		ts: string;
+		thread_ts?: string;
+		user?: string;
+		text: string;
+	}): Promise<void> {
 		const sporsmaal = parseSporsmaal(event.text);
 		const type = event.channel.startsWith("D") ? "message_im" : "app_mention";
+		const threadTs = event.thread_ts ?? event.ts;
 
 		if (sporsmaal.length === 0) {
 			deps.logger.log(type, { channel: event.channel, user: event.user, text: "(tom spørring)" });
-			await svarITrad(event.channel, event.ts, "Jeg forstod ikke et spørsmål — skriv f.eks. `@snakk-med-kodebasen hva gjør repoX?`");
+			await svarITrad(event.channel, threadTs, "Jeg forstod ikke et spørsmål — skriv f.eks. `@snakk-med-kodebasen hva gjør repoX?`");
 			return;
 		}
 
-		deps.logger.log(type, { channel: event.channel, thread_ts: event.ts, user: event.user, text: sporsmaal });
+		const threadHistory = event.thread_ts ? await hentTradshistorikk(event.channel, event.thread_ts) : [];
+		const agentSporsmaal = lagSporsmaalMedTradshistorikk(sporsmaal, threadHistory, event.ts);
+
+		deps.logger.log(type, { channel: event.channel, thread_ts: threadTs, user: event.user, text: sporsmaal });
 
 		// Kø-position: ⌛ hvis noe allerede kjører/venter, ellers gå direkte i gang.
 		const ventende = ko.antaVenter() + (ko.størrelse() > 0 ? 1 : 0);
@@ -156,9 +195,9 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 				if (køMeldingTs) {
 					await client.oppdaterMelding({ channel: event.channel, timestamp: køMeldingTs, text });
 				} else {
-					køMeldingTs = await client.postKøMelding({
+					køMeldingTs = 					await client.postKøMelding({
 						channel: event.channel,
-						thread_ts: event.ts,
+						thread_ts: threadTs,
 						text,
 					});
 				}
@@ -197,7 +236,7 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		};
 		const jobbPoster = (tekst: string): void => {
 			jobbSteg(async () => {
-				await client.postMelding({ channel: event.channel, thread_ts: event.ts, text: tekst });
+				await client.postMelding({ channel: event.channel, thread_ts: threadTs, text: tekst });
 			});
 		};
 
@@ -213,7 +252,7 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 				if (køMeldingTs) {
 					await client.oppdaterMelding({ channel: event.channel, timestamp: køMeldingTs, text: TEKST_PROSESSERER });
 				} else {
-					jobbMeldingTs = await client.postKøMelding({ channel: event.channel, thread_ts: event.ts, text: TEKST_PROSESSERER });
+					jobbMeldingTs = await client.postKøMelding({ channel: event.channel, thread_ts: threadTs, text: TEKST_PROSESSERER });
 				}
 			} else {
 				jobbOppdater("🤖 Jobber …");
@@ -229,15 +268,15 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 			};
 
 			try {
-				const { svar } = await deps.stillSporsmaal(sporsmaal, onFramdrift);
-				await svarITrad(event.channel, event.ts, svar, true);
+				const { svar } = await deps.stillSporsmaal(agentSporsmaal, onFramdrift);
+				await svarITrad(event.channel, threadTs, svar, true);
 				if (!erDm) jobbOppdater("✅ Ferdig");
 			} catch (e) {
 				const melding = e instanceof Error ? e.message : String(e);
 				deps.logger.log("error", { channel: event.channel, feil: melding });
 				await svarITrad(
 					event.channel,
-					event.ts,
+					threadTs,
 					`:x: Klarte ikke å svare akkurat nå: ${melding.slice(0, 1000)}`,
 				);
 				if (!erDm) jobbOppdater("❌ Feil — sjå melding over");
@@ -251,12 +290,20 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 	asyncSynk(app, deps, client, ko);
 
 	app.event("app_mention", async ({ event }) => {
-		const e = event as { channel: string; ts: string; user?: string; text: string };
+		const e = event as { channel: string; ts: string; thread_ts?: string; user?: string; text: string };
 		await håndterSpørring(e);
 	});
 
 	app.event("message", async ({ event }) => {
-		const e = event as { channel: string; ts: string; user?: string; text: string; channel_type?: string; subtype?: string };
+		const e = event as {
+			channel: string;
+			ts: string;
+			thread_ts?: string;
+			user?: string;
+			text: string;
+			channel_type?: string;
+			subtype?: string;
+		};
 		if (e.subtype && e.subtype !== "thread_broadcast") return; // kun nye meldinger
 		if (e.channel_type !== "im") return; // DM-kanaler
 		if (!e.user || e.user.startsWith("B")) return; // ignorer bot-meldinger
@@ -293,9 +340,4 @@ async function asyncSynk(app: unknown, deps: SlackDeps, client: SlackClient, ko:
 
 export { TEKST_PROSESSERER, framdriftTekst };
 
-export { parseSporsmaalIntern as _testParseSporsmaal };
-
-// Eksponert for tester:
-function parseSporsmaalIntern(tekst: string): string {
-	return tekst.replace(/<@[A-Z0-9]+>/g, " ").replace(/\s+/g, " ").trim();
-}
+export { parseSporsmaal as _testParseSporsmaal } from "./slack-context.js";

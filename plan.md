@@ -65,7 +65,10 @@ llama.cpp-serveren på verten (`100.90.19.108:8080`). Alt annet stenges inne
 Vi velger den **enkle integrasjonen: klassisk bot med Events API + Socket Mode**.
 
 - App med `app_mentions:read`, `chat:write`, `im:history`, `channels:history`.
-- Lytter på `app_mention` (kanaler) og `message.im` (DM).
+- Lytter på `app_mention` (kanaler) og `message.im` (DM). I DM svarer boten
+  uten krav om @-nevning, også i DM-tråder. I kanaler utløser bare en ny
+  melding som nevner boten et svar; nevninger i tråder får hele trådhistorikken
+  med som kontekst.
 - Svar med `chat.postMessage(..., thread_ts=<meldingens ts>)` → blir liggende i tråd.
 - **Socket Mode** betyr at appen kjører uten offentlig URL eller proxy — kun en
   utgående WebSocket-forbindelse, som fungerer like fint fra innside av sbx.

@@ -16,7 +16,10 @@ Slack ⇄ (Socket Mode, WebSocket ut)  tjener  ⇄  llama.cpp (qwen4-35b)
 ```
 
 - **Slack**: `app_mention` / `message.im` → status-emoji (⌛/👀) → FIFO-kø
-  (én agent-spørring om gangen) → pi-SDK mot qwen4-35b → trådsvar.
+  (én agent-spørring om gangen) → pi-SDK mot qwen4-35b → trådsvar. Direktemeldinger
+  og DM-tråder trenger ikke @-nevning; i kanaler svarer boten bare på meldinger
+  der den nevnes. Ved nevning i en kanaltråd får agenten med tidligere
+  trådsmeldinger som kontekst.
 - **Kodearkiv** (`src/kodearkiv.ts`): lister aktive (ikke-arkiverte) repo i
   org-en, clone/puller til `/kodebase`, kjører `codegraph init`/`sync` i
   `/kodebase` (Ett felles indeks), skriver `REPOER.md`-katalog og
@@ -46,13 +49,18 @@ bygg med `npm run build` → `dist/index.js`.
 
 1. **M1 — Infrastructure**: opprett Slack-app. Fra app-konsollen trenger vi bare
    tre verdier: `SLACK_APP_TOKEN` (App-Level Token, `connections:write`),
-   `SLACK_BOT_TOKEN` (etter Install to Workspace; bot-scopes `chat:write`,
-   `reactions:write`, `im:history`, `im:message`) og `SLACK_SIGNING_SECRET`.
+   `SLACK_BOT_TOKEN` (etter Install to Workspace; bot-scopes `app_mentions:read`,
+   `channels:history`, `chat:write`, `reactions:write`, `im:history`,
+   `im:message`) og `SLACK_SIGNING_SECRET`. Legg til `groups:history` dersom
+   boten skal hente trådhistorikk fra private kanaler.
    App ID, Client ID/Secret og Verification token brukes ikke (Socket Mode,
    ingen Request Verification). Skru på Event Subscriptions for `app_mention`
    og `message.im`. Lag read-only fine-grained PAT for org-en med
    Organization permissions `Members: read` (for team og medlemslister), fyll
-   `.env` (kopier `.env.example`), kjør `bash scripts/run.sh`. Skriptet
+   `.env` (kopier `.env.example`), kjør `bash scripts/run.sh`. Skru på Event
+   Subscriptions for `app_mention` og `message.im`; boten svarer på
+   `message.im` uten @-nevning, også i DM-tråder. I kanaler utløser bare
+   `app_mention` et svar. Skriptet
    oppretter sandkassen (`sbx create shell`) om han manglar, legg til
    nettverkspolicies for det som trengs (Slack, GitHub, npm-registry, mise,
    LLM-serveren), kopierer koden i repoet og `.env` inn med `sbx cp` ved kvar
