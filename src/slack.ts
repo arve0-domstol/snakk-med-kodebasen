@@ -9,10 +9,12 @@
 import type { Logger } from "./logger.js";
 import { framdriftTekst, TEKST_PROSESSERER, type Framdriftshendelse } from "./framdrift.js";
 import { lagKo, type Ko } from "./ko.js";
+import type { Brukeridentitet } from "./sikkerhet.js";
 import { splitForSlack } from "./split.js";
 import { lagSlackAgent, lagSlackRequestInterceptor } from "./proxy.js";
 import { lagMarkdownSvarPayload } from "./slack-format.js";
 import { lagSporsmaalMedTradshistorikk, parseSporsmaal, type SlackTradsmelding } from "./slack-context.js";
+import { svarFeilmelding } from "./slack-feil.js";
 
 export const EMOJI_VENTER = "hourglass_flowing_sand"; // ⌛
 export const EMOJI_ARBEIDER = "eyes"; // 👀
@@ -25,8 +27,13 @@ export interface SlackDeps {
 	/** Still ett spørsmål mot agenten (qwen4-35b); onProgress gir framdrift undervegs. */
 	stillSporsmaal: (
 		sporsmaal: string,
+		userId: string,
 		onProgress?: (hendelse: Framdriftshendelse) => void,
-	) => Promise<{ svar: string }>;
+		brukerForespørsel?: string,
+		hentIdentitet?: (userId: string) => Promise<Brukeridentitet | undefined>,
+	) => Promise<{ status: "ok" | "advarsel" | "blokkert"; svar: string }>;
+	/** Sjekk blokkering før en forespørsel legges i kø. */
+	erBrukerBlokkert: (userId: string) => Promise<boolean>;
 	/** Kjør kodearkiv-synk (/synk). */
 	kjørSynk: () => Promise<unknown>;
 	/** Blokkerer til LLM-serveren er ledig (GET /slots, is_processing). */
@@ -64,6 +71,34 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		clientOptions: { agent, requestInterceptor },
 		installerOptions: { clientOptions: { agent, requestInterceptor } },
 	});
+	// Fullt navn, @-navn (handle) og e-post via users.info — caches per
+	// bruker slik at sikkerhetslogg og trust-but-verify-varsel kan identifisere
+	// personen bak ein interaksjon. users.info krev users:read-scope.
+	const identitetsCache = new Map<string, Brukeridentitet>();
+	const hentIdentitet = async (userId: string): Promise<Brukeridentitet | undefined> => {
+		const cached = identitetsCache.get(userId);
+		if (cached) return cached;
+		try {
+			const response = await app.client.users.info({ user: userId });
+			const user = response.user;
+			const identitet: Brukeridentitet = {
+				fullName: user?.real_name?.trim() || undefined,
+				navn: user?.name?.trim() || undefined,
+				epost: user?.profile?.email?.trim() || undefined,
+			};
+			if (identitet.fullName || identitet.navn || identitet.epost) {
+				identitetsCache.set(userId, identitet);
+			}
+			return identitet.fullName || identitet.navn || identitet.epost ? identitet : undefined;
+		} catch (error) {
+			deps.logger.log("error", {
+				handling: "user_info",
+				user: userId,
+				feil: error instanceof Error ? error.message : String(error),
+			});
+			return undefined;
+		}
+	};
 
 	// Grind: sjekk GET /slots før kvar agent-forespørsel, slik at vi ikkje
 	// legg oss oppå andre klientar som deler same server. /synk hoppar over.
@@ -162,6 +197,12 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		user?: string;
 		text: string;
 	}): Promise<void> {
+		if (!event.user) throw new Error("Slack-hendelsen mangler bruker-ID.");
+		if (await deps.erBrukerBlokkert(event.user)) {
+			await svarITrad(event.channel, event.thread_ts ?? event.ts, "Du er blokkert. Ta kontakt med @Arve Seljebu for å låse deg opp igjen.");
+			return;
+		}
+
 		const sporsmaal = parseSporsmaal(event.text);
 		const type = event.channel.startsWith("D") ? "message_im" : "app_mention";
 		const threadTs = event.thread_ts ?? event.ts;
@@ -185,6 +226,7 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		}
 
 		const erDm = event.channel.startsWith("D");
+		const userId = event.user;
 
 		let køMeldingTs: string | undefined;
 		let køMeldingKlar: Promise<void> = Promise.resolve();
@@ -212,9 +254,7 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 			oppdateringer = håndtertOppdatering;
 		};
 
-		// Jobbemelding: i kanal vert same melding byte om lag for kvar hendelse;
-		// i DM vert kømeldinga bytta til startmelding, og kvar hendelse får
-		// si eiga melding i tråden.
+		// Same job message is updated from the safety check through completion.
 		let jobbMeldingTs: string | undefined;
 		let jobbSekvens = Promise.resolve();
 		const jobbSteg = (steg: () => Promise<void>): void => {
@@ -234,52 +274,43 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 				}
 			});
 		};
-		const jobbPoster = (tekst: string): void => {
-			jobbSteg(async () => {
-				await client.postMelding({ channel: event.channel, thread_ts: threadTs, text: tekst });
-			});
-		};
-
 		await ko.enqueue(async () => {
+			if (await deps.erBrukerBlokkert(userId)) {
+				await svarITrad(event.channel, threadTs, "Du er blokkert. Ta kontakt med @Arve Seljebu for å låse deg opp igjen.");
+				return;
+			}
 			await køMeldingKlar;
 			await client.fjernReaksjon({ channel: event.channel, timestamp: event.ts, name: EMOJI_VENTER });
 			await client.leggTilReaksjon({ channel: event.channel, timestamp: event.ts, name: EMOJI_ARBEIDER });
 			deps.logger.log("ko", { channel: event.channel, status: "starter" });
 
-			// Starttilstand: DM byter kømeldinga til prosesseringsmelding;
-			// kanal opnar ei eiga jobb-melding som heldast oppdatert.
-			if (erDm) {
-				if (køMeldingTs) {
-					await client.oppdaterMelding({ channel: event.channel, timestamp: køMeldingTs, text: TEKST_PROSESSERER });
-				} else {
-					jobbMeldingTs = await client.postKøMelding({ channel: event.channel, thread_ts: threadTs, text: TEKST_PROSESSERER });
-				}
+			if (erDm && køMeldingTs) {
+				jobbMeldingTs = køMeldingTs;
+				await client.oppdaterMelding({
+					channel: event.channel,
+					timestamp: køMeldingTs,
+					text: "🥸 sikkerhetsvurderer forespørselen",
+				});
 			} else {
-				jobbOppdater("🤖 Jobber …");
+				jobbOppdater("🥸 sikkerhetsvurderer forespørselen");
 			}
 
 			const onFramdrift = (hendelse: Framdriftshendelse): void => {
-				const tekst = framdriftTekst(hendelse);
-				if (erDm) {
-					jobbPoster(tekst);
-				} else {
-					jobbOppdater(tekst);
-				}
+				jobbOppdater(framdriftTekst(hendelse));
 			};
 
 			try {
-				const { svar } = await deps.stillSporsmaal(agentSporsmaal, onFramdrift);
-				await svarITrad(event.channel, threadTs, svar, true);
-				if (!erDm) jobbOppdater("✅ Ferdig");
-			} catch (e) {
-				const melding = e instanceof Error ? e.message : String(e);
-				deps.logger.log("error", { channel: event.channel, feil: melding });
-				await svarITrad(
-					event.channel,
-					threadTs,
-					`:x: Klarte ikke å svare akkurat nå: ${melding.slice(0, 1000)}`,
+				const { svar, status } = await deps.stillSporsmaal(
+					agentSporsmaal,
+					userId,
+					onFramdrift,
+					sporsmaal,
+					hentIdentitet,
 				);
-				if (!erDm) jobbOppdater("❌ Feil — sjå melding over");
+				await svarITrad(event.channel, threadTs, svar, true);
+				const statusTekst =
+					status === "ok" ? "✅ Ferdig" : status === "advarsel" ? "⚠️ Forespørselen ble flagget" : "⛔ Bruker blokkert";
+				jobbOppdater(statusTekst);
 			} finally {
 				await client.fjernReaksjon({ channel: event.channel, timestamp: event.ts, name: EMOJI_ARBEIDER });
 				await jobbSekvens;
@@ -287,11 +318,32 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		}, oppdaterKømelding);
 	}
 
+	async function håndterSpørringMedFeilsvar(event: {
+		channel: string;
+		ts: string;
+		thread_ts?: string;
+		user?: string;
+		text: string;
+	}): Promise<void> {
+		try {
+			await håndterSpørring(event);
+		} catch (e) {
+			deps.logger.log("error", {
+				channel: event.channel,
+				feil: e instanceof Error ? e.message : String(e),
+			});
+			await svarFeilmelding(client, deps.logger, {
+				channel: event.channel,
+				thread_ts: event.thread_ts ?? event.ts,
+			});
+		}
+	}
+
 	asyncSynk(app, deps, client, ko);
 
 	app.event("app_mention", async ({ event }) => {
 		const e = event as { channel: string; ts: string; thread_ts?: string; user?: string; text: string };
-		await håndterSpørring(e);
+	await håndterSpørringMedFeilsvar(e);
 	});
 
 	app.event("message", async ({ event }) => {
@@ -307,7 +359,7 @@ export async function startSlack(deps: SlackDeps): Promise<void> {
 		if (e.subtype && e.subtype !== "thread_broadcast") return; // kun nye meldinger
 		if (e.channel_type !== "im") return; // DM-kanaler
 		if (!e.user || e.user.startsWith("B")) return; // ignorer bot-meldinger
-		await håndterSpørring(e);
+		await håndterSpørringMedFeilsvar(e);
 	});
 
 	await app.start();

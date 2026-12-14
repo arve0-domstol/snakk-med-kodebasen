@@ -3,5 +3,7 @@ dist/
 server.log
 .env
 *.log
+security-state.json
+trust-but-verify-state.json
 # Generert fra skills/ ved image-bygg (Dockerfile); holdes unna git.
 pi-config/skills/

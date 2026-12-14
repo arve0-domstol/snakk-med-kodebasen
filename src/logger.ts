@@ -27,7 +27,8 @@ export type HendelseType =
 	| "framdrift"
 	| "slot"
 	| "startup"
-	| "varsel";
+	| "varsel"
+	| "revisjon";
 
 export interface Loggfelt {
 	channel?: string;

@@ -32,6 +32,12 @@ export interface Config {
 	syncIntervalMs: number;
 	/** ndjson-loggfil */
 	logFile: string;
+	/** Slack user-ID som får varsel ved sikkerhetsbrudd i nattlig revisjon (tom = kun logg) */
+	trustButVerifyVarsler: string;
+	/** Intervall for nattlig sikkerhetsrevisjon av server.log (ms) */
+	revisjonIntervalMs: number;
+	/** Utsatt før første sikkerhetsrevisjon etter oppstart (ms) */
+	revisjonFørsteMs: number;
 	/** Dry-run: ikke snakk med Slack/GitHub, bare logg planer */
 	dryRun: boolean;
 }
@@ -100,6 +106,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		agentTimeoutMs: optionalInt(env, "AGENT_TIMEOUT_MS", 5 * 60 * 1000),
 		syncIntervalMs: optionalInt(env, "SYNC_INTERVAL_MS", 60 * 60 * 1000),
 		logFile: optional(env, "LOG_FILE", "server.log"),
+		trustButVerifyVarsler: optional(env, "TRUST_BUT_VERIFY_VARSLER", ""),
+		revisjonIntervalMs: optionalInt(env, "TRUST_BUT_VERIFY_INTERVAL_MS", 24 * 60 * 60 * 1000),
+		revisjonFørsteMs: optionalInt(env, "TRUST_BUT_VERIFY_FØRSTE_MS", 15 * 60 * 1000),
 		dryRun,
 	};
 }

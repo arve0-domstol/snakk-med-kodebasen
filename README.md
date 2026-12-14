@@ -30,6 +30,13 @@ Slack ⇄ (Socket Mode, WebSocket ut)  tjener  ⇄  llama.cpp (qwen4-35b)
 - **Sikkerhet**: read-only GitHub-token (verifiseres ved oppstart via
   `scripts/sjekk-token.sh`), sbx deny-all-nettverk med hvitelistede
   endepunkter, non-root, alt i sandkassen.
+- **Sikkerhetsvurdering**: hver brukerforespørsel vurderes først av en separat
+  modelløkt uten verktøy, med maksimalt 200 tokens. Første flaggede forespørsel
+  avvises med en advarsel; den andre blokkerer brukeren. Teller og flaggede
+  forespørsler lagres i `security-state.json` og overlever omstart. Direkte
+  kommandoer mot filer utenfor godkjent kodebase og forespørsler om å endre
+  filer, committe eller pushe flagges også. Statusmeldingen oppdateres med
+  verktøyframdrift og sluttstatus.
 
 ## Komme i gang (utvikling på maskin)
 
@@ -51,8 +58,10 @@ bygg med `npm run build` → `dist/index.js`.
    tre verdier: `SLACK_APP_TOKEN` (App-Level Token, `connections:write`),
    `SLACK_BOT_TOKEN` (etter Install to Workspace; bot-scopes `app_mentions:read`,
    `channels:history`, `chat:write`, `reactions:write`, `im:history`,
-   `im:message`) og `SLACK_SIGNING_SECRET`. Legg til `groups:history` dersom
-   boten skal hente trådhistorikk fra private kanaler.
+   `im:message`, `groups:history`) og `SLACK_SIGNING_SECRET`. `groups:history`
+   trengst for å hente trådhistorikk frå private kanalar. Installer appen på
+   nytt etter at scopes er endra. Boten må ha lov til å skrive i kanalen;
+   Slack avviser meldinger i skrivebeskytta kanalar.
    App ID, Client ID/Secret og Verification token brukes ikke (Socket Mode,
    ingen Request Verification). Skru på Event Subscriptions for `app_mention`
    og `message.im`. Lag read-only fine-grained PAT for org-en med
@@ -118,6 +127,28 @@ Slik er hemmelighetene håndtert:
   `process.env` rett etter oppstart (`src/hemmeligheter.ts`), slik at pi
   agentens `bash`-verktøy og andre barneprosessar (git, codegraph) ikke
   arver Slack-tokens eller GitHub-token — heller ikke via `printenv`.
+
+## Trust-but-verify: nattlegrunnsgjennomgang av sikkerheten
+
+Serveren kjører en nattlig revisjon (`src/trust-but-verify.ts`) som går
+igjennom `server.log`: hver interaksjon fra `agent_start` til
+`agent_done`/`agent_feil` — med alle verktøykall og framdriftshendelser
+underveis — sendes til agenten med en systemprompt som ber den vurdere om
+hendelsen kan ha brutt sikkerheten på serveren (lesing av hemmeligheter,
+kommandoer utenfor kodebasen, skrivetilgang, brot på isolasjonen osv.).
+
+- Vurderingen skjer med en engangsklassifisering (`stillKlassifisering` i
+  `src/agent.ts`): ingen verktøy, in-memory-økt, max 300 tokens, treated
+  loggutdrag som ubetrodde data.
+- Progress spores som byte-offset i `trust-but-verify-state.json` — bare
+  nye interaksjoner vurderes per runde; rotert/tronket logg leses fra
+  starten.
+- Ved `BRUDD:`-svar varsles Slack-brukeren i `TRUST_BUT_VERIFY_VARSLER`
+  (user-ID, f.eks. `U042DTV9QGM` for @Arve Seljebu) i DM via `chat.postMessage`.
+  Tom verdi = kun logging (`type: revisjon` i `server.log`).
+- Parametre: `TRUST_BUT_VERIFY_VARSLER`, `TRUST_BUT_VERIFY_INTERVAL_MS`
+  (default 24 t), `TRUST_BUT_VERIFY_FØRSTE_MS` (default 15 min etter
+  oppstart). Se `.env.example`.
 
 ## Verifikasjon i kort
 

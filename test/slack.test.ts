@@ -1,7 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { svarFeilmelding } from "../src/slack-feil.ts";
 import { lagMarkdownSvarPayload } from "../src/slack-format.ts";
 import { lagSporsmaalMedTradshistorikk } from "../src/slack-context.ts";
+
+test("feilsvar bruker standardteksten i tråden", async () => {
+	const meldinger: Array<{ channel: string; thread_ts?: string; text: string }> = [];
+	const logger = { log() {}, lukk() {} };
+	await svarFeilmelding(
+		{ postMelding: async (melding) => void meldinger.push(melding) },
+		logger,
+		{ channel: "C1", thread_ts: "123.456" },
+	);
+
+	assert.deepEqual(meldinger, [{ channel: "C1", thread_ts: "123.456", text: "🧨 noe feilet 💥" }]);
+});
+
+test("feilsvaringsfeil logges og håndteres", async () => {
+	const loggar: Array<{ type: string; felter: Record<string, unknown> | undefined }> = [];
+	const logger = { log(type: string, felter?: Record<string, unknown>) { loggar.push({ type, felter }); }, lukk() {} };
+	await svarFeilmelding(
+		{ postMelding: async () => { throw new Error("restricted_action_read_only_channel"); } },
+		logger,
+		{ channel: "C1" },
+	);
+
+	assert.equal(loggar[0]?.type, "error");
+	assert.equal(loggar[0]?.felter?.["handling"], "error_reply");
+	assert.equal(loggar[0]?.felter?.["feil"], "restricted_action_read_only_channel");
+});
 
 test("Slack Markdown-svar bruker markdown-blokk og lesbar reservetekst", () => {
 	const markdown = "## Overskrift\n\n**Fet tekst** og `foo_bar`\n[Lenke](https://example.com)";
